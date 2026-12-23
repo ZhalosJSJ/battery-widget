@@ -1,0 +1,4 @@
+<resources>
+    <style name="Tema.Fotogasto" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <color name="icono_fondo">#0B6B4F</color>
+</resources>

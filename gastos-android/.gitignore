@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+# El wrapper sí se versiona.
+!gradle/wrapper/gradle-wrapper.jar
