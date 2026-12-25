@@ -1,17 +1,26 @@
 package com.fotogasto.app.ui
 
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,37 +44,50 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.fotogasto.app.R
 import com.fotogasto.app.datos.Fotos
+import com.fotogasto.app.datos.Hoja
 import com.fotogasto.app.datos.formatearMonto
 import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val Espanol = Locale.forLanguageTag("es")
-private val FormatoMes = DateTimeFormatter.ofPattern("MMMM yyyy", Espanol)
-private val FormatoDia = DateTimeFormatter.ofPattern("d MMM yyyy", Espanol)
-private val FormatoCorto = DateTimeFormatter.ofPattern("dd/MM/yy")
-
-fun YearMonth.texto(): String = format(FormatoMes).replaceFirstChar { it.uppercase() }
-fun YearMonth.soloMes(): String = format(DateTimeFormatter.ofPattern("MMMM", Espanol))
-fun LocalDate.texto(): String = if (this == LocalDate.now()) "Hoy" else format(FormatoDia)
-fun LocalDate.corto(): String = format(FormatoCorto)
-
-/** País del teléfono: define moneda y separadores. */
+/** Idioma de la app: define textos y fechas. */
 @Composable
-fun paisActual(): Locale = LocalConfiguration.current.locales[0]
+fun idiomaActual(): Locale = LocalConfiguration.current.locales[0]
+
+/** Idioma y país del teléfono: definen la moneda y sus separadores aunque la app esté en otro idioma. */
+fun localeMoneda(): Locale = Resources.getSystem().configuration.locales[0]
 
 @Composable
-fun monto(centavos: Long): String = formatearMonto(centavos, paisActual())
+fun YearMonth.texto(): String = format(DateTimeFormatter.ofPattern("LLLL yyyy", idiomaActual())).replaceFirstChar { it.uppercase() }
+
+@Composable
+fun YearMonth.soloMes(): String = format(DateTimeFormatter.ofPattern("LLLL", idiomaActual()))
+
+@Composable
+fun LocalDate.texto(): String =
+    if (this == LocalDate.now()) stringResource(R.string.hoy)
+    else format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(idiomaActual()))
+
+@Composable
+fun LocalDate.corto(): String = format(DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(idiomaActual()))
+
+@Composable
+fun cuantosGastos(n: Int): String = pluralStringResource(R.plurals.n_gastos, n, n)
+
+fun monto(centavos: Long): String = formatearMonto(centavos, localeMoneda())
 
 @Composable
 fun Icono(@DrawableRes id: Int, descripcion: String?, modifier: Modifier = Modifier) =
@@ -106,17 +128,17 @@ fun SelectorPeriodo(mes: YearMonth?, alCambiar: (YearMonth?) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (mes == null) {
             Text(
-                "Todo hasta hoy",
+                stringResource(R.string.todo_hasta_hoy),
                 Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
                 style = MaterialTheme.typography.titleMedium,
             )
-            TextButton({ alCambiar(actual) }) { Text("Ver por mes") }
+            TextButton({ alCambiar(actual) }) { Text(stringResource(R.string.ver_por_mes)) }
         } else {
-            BotonIcono(R.drawable.ic_anterior, "Mes anterior") { alCambiar(mes.minusMonths(1)) }
+            BotonIcono(R.drawable.ic_anterior, stringResource(R.string.mes_anterior)) { alCambiar(mes.minusMonths(1)) }
             Text(mes.texto(), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-            BotonIcono(R.drawable.ic_siguiente, "Mes siguiente", activo = mes < actual) { alCambiar(mes.plusMonths(1)) }
+            BotonIcono(R.drawable.ic_siguiente, stringResource(R.string.mes_siguiente), activo = mes < actual) { alCambiar(mes.plusMonths(1)) }
             Box(Modifier.weight(1f))
-            TextButton({ alCambiar(null) }) { Text("Ver todo") }
+            TextButton({ alCambiar(null) }) { Text(stringResource(R.string.ver_todo)) }
         }
     }
 }
@@ -128,32 +150,118 @@ fun Confirmar(titulo: String, detalle: String, accion: String, alCerrar: () -> U
         title = { Text(titulo) },
         text = { Text(detalle) },
         confirmButton = { TextButton({ alCerrar(); alConfirmar() }) { Text(accion) } },
-        dismissButton = { TextButton(alCerrar) { Text("Cancelar") } },
+        dismissButton = { TextButton(alCerrar) { Text(stringResource(R.string.cancelar)) } },
     )
 }
 
 @Composable
-fun DialogoTag(titulo: String, inicial: String = "", accion: String, alCerrar: () -> Unit, alAceptar: (String) -> Unit) {
-    var nombre by rememberSaveable { mutableStateOf(inicial) }
+fun DialogoTexto(
+    titulo: String,
+    etiqueta: String,
+    ejemplo: String,
+    accion: String,
+    inicial: String = "",
+    maximo: Int = 30,
+    permiteVacio: Boolean = false,
+    alBorrar: (() -> Unit)? = null,
+    alCerrar: () -> Unit,
+    alAceptar: (String) -> Unit,
+) {
+    var texto by rememberSaveable { mutableStateOf(inicial) }
     val foco = remember { FocusRequester() }
-    val aceptar = { if (nombre.isNotBlank()) { alCerrar(); alAceptar(nombre) } }
+    val valido = permiteVacio || texto.isNotBlank()
+    val aceptar = { if (valido) { alCerrar(); alAceptar(texto.trim()) } }
     LaunchedEffect(Unit) { foco.requestFocus() }
     AlertDialog(
         onDismissRequest = alCerrar,
         title = { Text(titulo) },
         text = {
-            OutlinedTextField(
-                value = nombre,
-                onValueChange = { nombre = it.take(30) },
-                modifier = Modifier.focusRequester(foco),
-                label = { Text("Nombre") },
-                placeholder = { Text("Comida, transporte…") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { aceptar() }),
-            )
+            Column {
+                OutlinedTextField(
+                    value = texto,
+                    onValueChange = { texto = it.take(maximo) },
+                    modifier = Modifier.focusRequester(foco),
+                    label = { Text(etiqueta) },
+                    placeholder = { Text(ejemplo) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { aceptar() }),
+                )
+                if (alBorrar != null) {
+                    TextButton({ alCerrar(); alBorrar() }, Modifier.padding(top = 8.dp)) {
+                        Text(stringResource(R.string.borrar_hoja), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
         },
-        confirmButton = { TextButton(aceptar, enabled = nombre.isNotBlank()) { Text(accion) } },
-        dismissButton = { TextButton(alCerrar) { Text("Cancelar") } },
+        confirmButton = { TextButton(aceptar, enabled = valido) { Text(accion) } },
+        dismissButton = { TextButton(alCerrar) { Text(stringResource(R.string.cancelar)) } },
     )
+}
+
+@Composable
+fun DialogoNuevoTag(alCerrar: () -> Unit, alCrear: (String) -> Unit) = DialogoTexto(
+    stringResource(R.string.nuevo_tag), stringResource(R.string.nombre), stringResource(R.string.ejemplo_tag),
+    stringResource(R.string.crear), alCerrar = alCerrar, alAceptar = alCrear,
+)
+
+@Composable
+fun DialogoNuevaHoja(alCerrar: () -> Unit, alCrear: (String) -> Unit) = DialogoTexto(
+    stringResource(R.string.nueva_hoja), stringResource(R.string.nombre), stringResource(R.string.ejemplo_hoja),
+    stringResource(R.string.crear), alCerrar = alCerrar, alAceptar = alCrear,
+)
+
+/** Pestañas de hojas, como las de Excel. Tocar la hoja abierta permite renombrarla o borrarla. */
+@Composable
+fun SelectorHoja(
+    hojas: List<Hoja>,
+    abierta: Hoja?,
+    alAbrir: (Long?) -> Unit,
+    alCrear: (String) -> Unit,
+    alRenombrar: (Hoja, String) -> Unit,
+    alBorrar: (Hoja) -> Unit,
+) {
+    var creando by rememberSaveable { mutableStateOf(false) }
+    var editando by rememberSaveable { mutableStateOf(false) }
+    var borrando by rememberSaveable { mutableStateOf(false) }
+    LazyRow(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { FilterChip(abierta == null, { alAbrir(null) }, { Text(stringResource(R.string.hoja_mensual)) }) }
+        items(hojas, key = { it.id }) { hoja ->
+            val activa = hoja.id == abierta?.id
+            FilterChip(
+                selected = activa,
+                onClick = { if (activa) editando = true else alAbrir(hoja.id) },
+                label = { Text(hoja.nombre) },
+                trailingIcon = if (!activa) null else {
+                    { Icono(R.drawable.ic_editar, stringResource(R.string.editar_hoja), Modifier.size(16.dp)) }
+                },
+            )
+        }
+        item {
+            AssistChip(
+                onClick = { creando = true },
+                label = { Text(stringResource(R.string.nueva_hoja)) },
+                leadingIcon = { Icono(R.drawable.ic_mas, null, Modifier.size(18.dp)) },
+            )
+        }
+    }
+    if (creando) DialogoNuevaHoja({ creando = false }, alCrear)
+    if (abierta == null) return
+    if (editando) {
+        DialogoTexto(
+            stringResource(R.string.editar_hoja), stringResource(R.string.nombre), stringResource(R.string.ejemplo_hoja),
+            stringResource(R.string.guardar), inicial = abierta.nombre, alBorrar = { borrando = true },
+            alCerrar = { editando = false },
+        ) { alRenombrar(abierta, it) }
+    }
+    if (borrando) {
+        Confirmar(
+            stringResource(R.string.borrar_pregunta, abierta.nombre), stringResource(R.string.borrar_hoja_detalle),
+            stringResource(R.string.borrar), { borrando = false },
+        ) { alBorrar(abierta) }
+    }
 }

@@ -2,6 +2,8 @@ package com.fotogasto.app.datos
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.net.Uri
 import java.io.ByteArrayOutputStream
@@ -21,11 +23,10 @@ class Fotos(private val context: Context) {
         return File(capturas, "${UUID.randomUUID()}.jpg")
     }
 
-    fun copiarDeGaleria(uri: Uri): File {
-        val destino = nuevaCaptura()
-        val entrada = context.contentResolver.openInputStream(uri) ?: throw IOException("No se pudo abrir la foto")
-        entrada.use { origen -> destino.outputStream().use { origen.copyTo(it) } }
-        return destino
+    /** Copia una imagen de otra app (foto, captura de pantalla). Falla aquí mismo si no se puede leer. */
+    fun importar(uri: Uri): File {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("Imagen no disponible")
+        return nuevaCaptura().also { codificar(decodificar(bytes, LADO_GUARDADO), it) }
     }
 
     /**
@@ -34,10 +35,17 @@ class Fotos(private val context: Context) {
      */
     fun guardar(captura: File): String {
         val nombre = "${UUID.randomUUID()}.jpg"
-        val bitmap = decodificar(captura, LADO_GUARDADO)
-        archivo(nombre).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        codificar(decodificar(captura, LADO_GUARDADO), archivo(nombre))
         captura.delete()
         return nombre
+    }
+
+    private fun codificar(bitmap: Bitmap, destino: File) {
+        // JPEG no tiene transparencia: sin fondo, un PNG transparente quedaría negro.
+        val opaco = if (!bitmap.hasAlpha()) bitmap else Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).apply { drawColor(Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) }
+        }
+        destino.outputStream().use { opaco.compress(Bitmap.CompressFormat.JPEG, 85, it) }
     }
 
     fun archivo(nombre: String) = File(carpeta, nombre)
@@ -64,8 +72,10 @@ class Fotos(private val context: Context) {
         private const val LADO_PLANILLA = 800
 
         /** Decodifica respetando la rotación, con el lado mayor limitado a [ladoMaximo]. */
-        fun decodificar(archivo: File, ladoMaximo: Int): Bitmap =
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(archivo.readBytes()))) { decoder, info, _ ->
+        fun decodificar(archivo: File, ladoMaximo: Int): Bitmap = decodificar(archivo.readBytes(), ladoMaximo)
+
+        private fun decodificar(bytes: ByteArray, ladoMaximo: Int): Bitmap =
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val mayor = maxOf(info.size.width, info.size.height)
                 if (mayor > ladoMaximo) {

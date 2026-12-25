@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalRoborazziApi::class)
+
 package com.fotogasto.app
 
 import android.app.Application
@@ -10,15 +12,16 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.fotogasto.app.datos.Gasto
-import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.Duration
 import java.time.LocalDate
 import org.junit.After
 import org.junit.Rule
@@ -37,12 +40,20 @@ abstract class BaseAppTest {
     protected val vm by lazy { ViewModelProvider(pantalla.activity)[GastosViewModel::class.java] }
 
     protected fun tocar(texto: String) = pantalla.onNode((hasText(texto) or hasContentDescription(texto)) and hasClickAction()).performClick()
-    protected fun foto(nombre: String) = pantalla.onRoot().captureRoboImage("build/capturas/$nombre.png")
+    protected fun foto(nombre: String) {
+        // Deja terminar animaciones y avisos antes de capturar.
+        pantalla.mainClock.advanceTimeBy(6_000)
+        pantalla.waitForIdle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        captureScreenRoboImage("build/capturas/$nombre.png")
+    }
     /** Robolectric conserva la base de datos entre pruebas de una misma clase. */
     @After fun limpiar() {
         vm.datos.value.gastos.forEach(vm::borrar)
         vm.datos.value.tags.forEach(vm::borrarTag)
-        esperar { vm.datos.value.run { gastos.isEmpty() && tags.isEmpty() } }
+        vm.datos.value.hojas.forEach(vm::borrarHoja)
+        esperar { vm.datos.value.run { gastos.isEmpty() && tags.isEmpty() && hojas.isEmpty() } }
+        Preferencias(app).idioma = null
     }
 
     /** Deja correr el hilo principal hasta que se cumpla la condición. */
@@ -57,42 +68,91 @@ abstract class BaseAppTest {
         pantalla.waitForIdle()
     }
 
-    /** Una boleta de mentira con datos EXIF, como los que deja una cámara. */
-    protected fun boleta(color: Int): File {
-        val bitmap = Bitmap.createBitmap(900, 1200, Bitmap.Config.ARGB_8888)
-        val lienzo = Canvas(bitmap)
-        lienzo.drawColor(color)
-        val p = Paint().apply { this.color = Color.WHITE }
-        lienzo.drawRect(200f, 120f, 700f, 1080f, p)
-        p.color = Color.DKGRAY
-        for (y in 220..950 step 90) lienzo.drawRect(260f, y.toFloat(), 640f - (y % 200), y + 26f, p)
-        val jpg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
-        val exif = "Exif\u0000\u0000GPS-SECRETO".toByteArray()
-        val largo = exif.size + 2
-        val archivo = vm.fotos.nuevaCaptura()
-        archivo.writeBytes(
-            jpg.copyOfRange(0, 2) + byteArrayOf(0xFF.toByte(), 0xE1.toByte(), (largo shr 8).toByte(), largo.toByte()) +
-                exif + jpg.copyOfRange(2, jpg.size),
-        )
-        return archivo
+    private val pincel = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private fun Canvas.texto(t: String, x: Float, y: Float, tamano: Float, color: Int = Color.DKGRAY, negrita: Boolean = false, derecha: Boolean = false) {
+        pincel.color = color
+        pincel.textSize = tamano
+        pincel.isFakeBoldText = negrita
+        pincel.textAlign = if (derecha) Paint.Align.RIGHT else Paint.Align.LEFT
+        drawText(t, x, y, pincel)
     }
 
+    /** Una boleta de mentira sobre una mesa. */
+    protected fun boleta(local: String, fondo: Int, vararg lineas: Pair<String, String>): Bitmap =
+        Bitmap.createBitmap(900, 1200, Bitmap.Config.ARGB_8888).also { bitmap ->
+            Canvas(bitmap).apply {
+                drawColor(fondo)
+                rotate(-3f, 450f, 600f)
+                pincel.color = 0x40000000
+                drawRect(178f, 98f, 738f, 1118f, pincel)
+                pincel.color = 0xFFFBFAF5.toInt()
+                drawRect(165f, 85f, 725f, 1105f, pincel)
+                texto(local, 210f, 180f, 50f, Color.BLACK, negrita = true)
+                texto("Boleta electrónica", 210f, 230f, 28f)
+                lineas.forEachIndexed { i, (nombre, precio) ->
+                    val total = i == lineas.lastIndex
+                    val y = 330f + i * 70f + if (total) 50f else 0f
+                    texto(nombre, 210f, y, if (total) 42f else 32f, negrita = total)
+                    texto(precio, 680f, y, if (total) 42f else 32f, negrita = total, derecha = true)
+                }
+            }
+        }
+
+    /** Una captura de pantalla de una tienda en línea inventada. */
+    protected fun compraEnLinea(): Bitmap =
+        Bitmap.createBitmap(900, 1300, Bitmap.Config.ARGB_8888).also { bitmap ->
+            Canvas(bitmap).apply {
+                drawColor(Color.WHITE)
+                pincel.color = 0xFF2F5BD7.toInt()
+                drawRect(0f, 0f, 900f, 130f, pincel)
+                texto("Tienda en línea", 50f, 85f, 46f, Color.WHITE, negrita = true)
+                pincel.color = 0xFFEDF0F5.toInt()
+                drawRoundRect(50f, 180f, 850f, 780f, 30f, 30f, pincel)
+                pincel.color = 0xFF343A46.toInt() // audífonos
+                pincel.style = Paint.Style.STROKE
+                pincel.strokeWidth = 34f
+                drawArc(290f, 290f, 610f, 640f, 180f, 180f, false, pincel)
+                pincel.style = Paint.Style.FILL
+                drawRoundRect(250f, 450f, 350f, 640f, 40f, 40f, pincel)
+                drawRoundRect(550f, 450f, 650f, 640f, 40f, 40f, pincel)
+                texto("Audífonos inalámbricos", 50f, 870f, 46f, Color.BLACK)
+                texto("$ 39.990", 50f, 960f, 74f, Color.BLACK, negrita = true)
+                texto("Llega el lunes", 50f, 1030f, 36f, 0xFF1D7F4E.toInt())
+                pincel.color = 0xFF2F5BD7.toInt()
+                drawRoundRect(50f, 1100f, 850f, 1210f, 20f, 20f, pincel)
+                texto("Comprar ahora", 300f, 1170f, 42f, Color.WHITE, negrita = true)
+            }
+        }
+
+    protected fun bytes(bitmap: Bitmap, formato: Bitmap.CompressFormat) =
+        ByteArrayOutputStream().also { bitmap.compress(formato, 90, it) }.toByteArray()
+
+    protected fun captura(bitmap: Bitmap): File =
+        vm.fotos.nuevaCaptura().apply { writeBytes(bytes(bitmap, Bitmap.CompressFormat.JPEG)) }
+
+    protected fun hojaLlamada(nombre: String) = vm.datos.value.hojas.single { it.nombre == nombre }
+
     protected fun cargarDemo() {
-        val nombres = listOf("Comida", "Transporte", "Salidas", "Casa")
-        nombres.forEach { vm.crearTag(it) }
-        esperar { vm.datos.value.tags.size == 4 }
+        listOf("Comida", "Transporte", "Salidas", "Casa").forEach { vm.crearTag(it) }
+        vm.crearHoja("Viaje a la playa")
+        esperar { vm.datos.value.run { tags.size == 4 && hojas.size == 1 } }
         val id = vm.datos.value.tags.associate { it.nombre to it.id }
+        val playa = hojaLlamada("Viaje a la playa").id
         val hoy = LocalDate.now()
         val primero = hoy.withDayOfMonth(1)
-        fun g(monto: Long, fecha: LocalDate, tag: String?, nota: String, color: Int?) =
-            vm.guardar(Gasto(0, monto * 100, fecha, tag?.let(id::get), nota, null), color?.let(::boleta))
-        g(28_500, primero.minusDays(3), "Salidas", "Cine", null)
-        g(61_200, primero.minusMonths(1), "Comida", "Feria", null)
-        g(18_990, primero, "Transporte", "Bencina", 0xFF8A6D4B.toInt())
-        g(54_300, primero, "Comida", "Almuerzos", 0xFF4B6D8A.toInt())
-        g(24_000, hoy, "Salidas", "", 0xFF6B4B8A.toInt())
-        g(3_500, hoy, null, "", 0xFF5B7A4B.toInt())
-        g(42_750, hoy, "Comida", "Supermercado de la semana", 0xFF8A4B4B.toInt())
-        esperar { vm.datos.value.gastos.size == 7 }
+        fun g(monto: Long, fecha: LocalDate, tag: String?, nota: String, foto: Bitmap? = null, hoja: Long? = null) =
+            vm.guardar(Gasto(0, monto * 100, fecha, tag?.let(id::get), nota, null, hoja), foto?.let(::captura))
+        g(28_500, primero.minusDays(3), "Salidas", "Cine")
+        g(61_200, primero.minusMonths(1), "Comida", "Feria")
+        g(18_990, primero, "Transporte", "Bencina", boleta("Servicentro", 0xFF6F5B45.toInt(), "Bencina 95" to "18.990", "TOTAL" to "18.990"))
+        g(39_990, primero, "Casa", "Audífonos", compraEnLinea())
+        g(24_000, hoy, "Salidas", "Pizza con amigos", boleta("Pizzería", 0xFF5A4A72.toInt(), "Pizza grande" to "16.000", "Bebidas" to "8.000", "TOTAL" to "24.000"))
+        g(3_500, hoy, null, "")
+        g(42_750, hoy, "Comida", "Supermercado", boleta("Supermercado", 0xFF7A4438.toInt(), "Pan" to "2.150", "Queso" to "6.900", "Verduras" to "9.700", "Carne" to "24.000", "TOTAL" to "42.750"))
+        g(85_000, primero.minusDays(2), "Casa", "Cabaña", null, playa)
+        g(22_400, primero.minusDays(1), "Transporte", "Bus ida y vuelta", boleta("Terminal de buses", 0xFF3F6170.toInt(), "Ida" to "11.200", "Vuelta" to "11.200", "TOTAL" to "22.400"), playa)
+        g(31_800, primero, "Comida", "Mariscos", boleta("La Caleta", 0xFF4D6B4A.toInt(), "Ceviche" to "12.900", "Pescado" to "18.900", "TOTAL" to "31.800"), playa)
+        esperar { vm.datos.value.gastos.size == 10 }
     }
 }

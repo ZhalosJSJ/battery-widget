@@ -11,57 +11,75 @@ import java.util.zip.ZipOutputStream
 
 class ImagenJpg(val bytes: ByteArray, val ancho: Int, val alto: Int)
 
+class HojaXlsx(val nombre: String, val gastos: List<Gasto>)
+
+/** Rótulos de la planilla, en el idioma de la app. */
+class TextosPlanilla(
+    val foto: String,
+    val fecha: String,
+    val monto: String,
+    val tag: String,
+    val nota: String,
+    val total: String,
+    val sinTag: String,
+    val resumen: String,
+    val hoja: String,
+    val idioma: Locale,
+)
+
 /**
- * Escribe un .xlsx con dos hojas: "Gastos" (con la foto de cada uno) y "Resumen" (tag por mes).
+ * Escribe un .xlsx con una pestaña por hoja (con la foto de cada gasto) y un resumen final por tag y mes.
  * Un .xlsx es un ZIP de archivos XML, así que no hace falta ninguna librería externa.
  * Las fotos se piden de a una con [leerFoto] para no tenerlas todas en memoria.
  */
 class PlanillaXlsx(
-    private val gastos: List<Gasto>,
-    private val tags: List<Tag>,
+    private val hojas: List<HojaXlsx>,
+    tags: List<Tag>,
+    private val textos: TextosPlanilla,
     private val leerFoto: (String) -> ImagenJpg?,
 ) {
     private class FotoUbicada(val numero: Int, val fila: Int, val anchoEmu: Long, val altoEmu: Long)
 
     private val nombres = tags.associate { it.id to it.nombre }
+    private val mes = DateTimeFormatter.ofPattern("MMM yyyy", textos.idioma)
+    private val todos = hojas.flatMap { it.gastos }
+    private var fotosEscritas = 0
 
     fun escribir(salida: OutputStream) {
         val zip = ZipOutputStream(salida)
-        val fotos = escribirFotos(zip)
-        zip.texto("[Content_Types].xml", tiposDeContenido(fotos.isNotEmpty()))
-        zip.texto("_rels/.rels", relaciones("rId1" to ("officeDocument" to "xl/workbook.xml")))
-        zip.texto("xl/workbook.xml", LIBRO)
-        zip.texto(
-            "xl/_rels/workbook.xml.rels",
-            relaciones(
-                "rId1" to ("worksheet" to "worksheets/sheet1.xml"),
-                "rId2" to ("worksheet" to "worksheets/sheet2.xml"),
-                "rId3" to ("styles" to "styles.xml"),
-            ),
-        )
-        // Formatos incorporados de Excel: 3 = "1.234", 4 = "1.234,00". Decimales solo si algún gasto los tiene.
-        zip.texto("xl/styles.xml", estilos(formatoMonto = if (gastos.any { it.centavos % 100 != 0L }) 4 else 3))
-        zip.texto("xl/worksheets/sheet1.xml", hojaGastos(fotos))
-        zip.texto("xl/worksheets/sheet2.xml", hojaResumen())
-        if (fotos.isNotEmpty()) {
-            zip.texto(
-                "xl/worksheets/_rels/sheet1.xml.rels",
-                relaciones("rId1" to ("drawing" to "../drawings/drawing1.xml")),
-            )
-            zip.texto("xl/drawings/drawing1.xml", dibujo(fotos))
-            zip.texto(
-                "xl/drawings/_rels/drawing1.xml.rels",
-                relaciones(*fotos.map { "rId${it.numero}" to ("image" to "../media/foto${it.numero}.jpg") }.toTypedArray()),
-            )
+        val pestanas = nombresDePestana(hojas.map { it.nombre } + textos.resumen)
+        val conDibujo = mutableListOf<Int>()
+        hojas.forEachIndexed { i, hoja ->
+            val n = i + 1
+            val fotos = escribirFotos(zip, hoja.gastos)
+            zip.texto("xl/worksheets/sheet$n.xml", hojaGastos(hoja.gastos, fotos))
+            if (fotos.isNotEmpty()) {
+                conDibujo += n
+                zip.texto("xl/worksheets/_rels/sheet$n.xml.rels", relaciones("rId1" to ("drawing" to "../drawings/drawing$n.xml")))
+                zip.texto("xl/drawings/drawing$n.xml", dibujo(fotos))
+                zip.texto(
+                    "xl/drawings/_rels/drawing$n.xml.rels",
+                    relaciones(*fotos.map { "rId${it.numero}" to ("image" to "../media/foto${it.numero}.jpg") }.toTypedArray()),
+                )
+            }
         }
+        zip.texto("xl/worksheets/sheet${pestanas.size}.xml", hojaResumen())
+        zip.texto("[Content_Types].xml", tiposDeContenido(pestanas.size, conDibujo))
+        zip.texto("_rels/.rels", relaciones("rId1" to ("officeDocument" to "xl/workbook.xml")))
+        zip.texto("xl/workbook.xml", libro(pestanas))
+        val enlaces = pestanas.indices.map { "rId${it + 1}" to ("worksheet" to "worksheets/sheet${it + 1}.xml") } +
+            ("rId${pestanas.size + 1}" to ("styles" to "styles.xml"))
+        zip.texto("xl/_rels/workbook.xml.rels", relaciones(*enlaces.toTypedArray()))
+        // Formatos incorporados de Excel: 3 = "1.234", 4 = "1.234,00". Decimales solo si algún gasto los tiene.
+        zip.texto("xl/styles.xml", estilos(formatoMonto = if (todos.any { it.centavos % 100 != 0L }) 4 else 3))
         zip.finish()
     }
 
-    private fun escribirFotos(zip: ZipOutputStream): List<FotoUbicada> {
+    private fun escribirFotos(zip: ZipOutputStream, gastos: List<Gasto>): List<FotoUbicada> {
         val ubicadas = mutableListOf<FotoUbicada>()
         gastos.forEachIndexed { i, gasto ->
             val imagen = gasto.foto?.let(leerFoto) ?: return@forEachIndexed
-            val numero = ubicadas.size + 1
+            val numero = ++fotosEscritas
             zip.putNextEntry(ZipEntry("xl/media/foto$numero.jpg"))
             zip.write(imagen.bytes)
             zip.closeEntry()
@@ -76,13 +94,14 @@ class PlanillaXlsx(
         return ubicadas
     }
 
-    private fun hojaGastos(fotos: List<FotoUbicada>): String = buildString {
+    private fun hojaGastos(gastos: List<Gasto>, fotos: List<FotoUbicada>): String = buildString {
         val filasConFoto = fotos.mapTo(HashSet()) { it.fila }
         append(XML).append("<worksheet xmlns=\"$NS\" xmlns:r=\"$NS_R\">").append(PRIMERA_FILA_FIJA)
         append("<cols>")
         listOf(17, 13, 16, 20, 40).forEachIndexed { i, ancho -> append(columna(i + 1, ancho)) }
         append("</cols><sheetData><row r=\"1\" ht=\"22\" customHeight=\"1\">")
-        listOf("Foto", "Fecha", "Monto", "Tag", "Nota").forEachIndexed { i, t -> append(celdaTexto(i, 1, t, E_TITULO)) }
+        listOf(textos.foto, textos.fecha, textos.monto, textos.tag, textos.nota)
+            .forEachIndexed { i, t -> append(celdaTexto(i, 1, t, E_TITULO)) }
         append("</row>")
         gastos.forEachIndexed { i, g ->
             val fila = i + 2
@@ -97,7 +116,7 @@ class PlanillaXlsx(
         }
         val filaTotal = gastos.size + 2
         append("<row r=\"$filaTotal\" ht=\"22\" customHeight=\"1\">")
-        append(celdaTexto(0, filaTotal, "Total", E_TITULO)).append(celdaTexto(1, filaTotal, "", E_TITULO))
+        append(celdaTexto(0, filaTotal, textos.total, E_TITULO)).append(celdaTexto(1, filaTotal, "", E_TITULO))
         val formula = if (gastos.isEmpty()) null else "SUM(C2:C${filaTotal - 1})"
         append(celdaMonto(2, filaTotal, gastos.sumOf { it.centavos }, E_TOTAL, formula))
         append("</row></sheetData>")
@@ -106,40 +125,42 @@ class PlanillaXlsx(
         append("</worksheet>")
     }
 
-    /** Una fila por tag (mayor gasto primero) y una columna por mes. */
+    /** Una fila por tag (mayor gasto primero) y una columna por mes. Si hay varias hojas, agrega una tabla por hoja. */
     private fun hojaResumen(): String = buildString {
-        val meses = gastos.map { YearMonth.from(it.fecha) }.distinct().sorted()
-        val filas = gastos.groupBy { nombreTag(it.tagId) }.entries.sortedByDescending { (_, l) -> l.sumOf { it.centavos } }
-        val colTotal = meses.size + 1
-        val filaTotal = filas.size + 2
+        val meses = todos.map { YearMonth.from(it.fecha) }.distinct().sorted()
+        val porTag = todos.groupBy { nombreTag(it.tagId) }.toList().sortedByDescending { (_, l) -> l.sumOf { it.centavos } }
         append(XML).append("<worksheet xmlns=\"$NS\">").append(PRIMERA_FILA_FIJA).append("<cols>")
         append(columna(1, 24))
-        for (c in 2..colTotal + 1) append(columna(c, 16))
-        append("</cols><sheetData><row r=\"1\" ht=\"22\" customHeight=\"1\">")
-        append(celdaTexto(0, 1, "Tag", E_TITULO))
-        meses.forEachIndexed { i, m -> append(celdaTexto(i + 1, 1, m.format(MES), E_TITULO)) }
-        append(celdaTexto(colTotal, 1, "Total", E_TITULO)).append("</row>")
-        filas.forEachIndexed { i, (nombre, lista) ->
-            val fila = i + 2
-            append("<row r=\"$fila\">").append(celdaTexto(0, fila, nombre, E_TEXTO))
-            meses.forEachIndexed { j, m -> append(celdaMonto(j + 1, fila, lista.delMes(m).sumOf { it.centavos }, E_MONTO)) }
-            append(
-                celdaMonto(colTotal, fila, lista.sumOf { it.centavos }, E_TOTAL, "SUM(B$fila:${letra(colTotal - 1)}$fila)"),
-            )
-            append("</row>")
-        }
-        if (filas.isNotEmpty()) {
-            append("<row r=\"$filaTotal\">").append(celdaTexto(0, filaTotal, "Total", E_TITULO))
-            for (c in 1..colTotal) {
-                val suma = gastos.delMes(meses.getOrNull(c - 1)).sumOf { it.centavos }
-                append(celdaMonto(c, filaTotal, suma, E_TOTAL, "SUM(${letra(c)}2:${letra(c)}${filaTotal - 1})"))
-            }
-            append("</row>")
-        }
+        for (c in 2..meses.size + 2) append(columna(c, 16))
+        append("</cols><sheetData>")
+        append(tablaPorMes(1, textos.tag, porTag, meses))
+        if (hojas.size > 1) append(tablaPorMes(porTag.size + 4, textos.hoja, hojas.map { it.nombre to it.gastos }, meses))
         append("</sheetData></worksheet>")
     }
 
-    private fun nombreTag(id: Long?) = nombres[id] ?: SIN_TAG
+    private fun tablaPorMes(fila0: Int, titulo: String, filas: List<Pair<String, List<Gasto>>>, meses: List<YearMonth>) = buildString {
+        if (filas.isEmpty() || meses.isEmpty()) return@buildString
+        val colTotal = meses.size + 1
+        val filaTotal = fila0 + filas.size + 1
+        append("<row r=\"$fila0\" ht=\"22\" customHeight=\"1\">").append(celdaTexto(0, fila0, titulo, E_TITULO))
+        meses.forEachIndexed { i, m -> append(celdaTexto(i + 1, fila0, m.format(mes), E_TITULO)) }
+        append(celdaTexto(colTotal, fila0, textos.total, E_TITULO)).append("</row>")
+        filas.forEachIndexed { i, (nombre, lista) ->
+            val fila = fila0 + i + 1
+            append("<row r=\"$fila\">").append(celdaTexto(0, fila, nombre, E_TEXTO))
+            meses.forEachIndexed { j, m -> append(celdaMonto(j + 1, fila, lista.delMes(m).sumOf { it.centavos }, E_MONTO)) }
+            append(celdaMonto(colTotal, fila, lista.sumOf { it.centavos }, E_TOTAL, "SUM(B$fila:${letra(colTotal - 1)}$fila)"))
+            append("</row>")
+        }
+        append("<row r=\"$filaTotal\">").append(celdaTexto(0, filaTotal, textos.total, E_TITULO))
+        for (c in 1..colTotal) {
+            val suma = todos.delMes(meses.getOrNull(c - 1)).sumOf { it.centavos }
+            append(celdaMonto(c, filaTotal, suma, E_TOTAL, "SUM(${letra(c)}${fila0 + 1}:${letra(c)}${filaTotal - 1})"))
+        }
+        append("</row>")
+    }
+
+    private fun nombreTag(id: Long?) = nombres[id] ?: textos.sinTag
 
     private fun dibujo(fotos: List<FotoUbicada>) = buildString {
         append(XML).append("<xdr:wsDr xmlns:xdr=\"$NS_XDR\" xmlns:a=\"$NS_A\" xmlns:r=\"$NS_R\">")
@@ -157,7 +178,6 @@ class PlanillaXlsx(
 
     companion object {
         const val MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        const val SIN_TAG = "Sin tag"
 
         private const val EMU_POR_PX = 9525L
         private const val MARGEN_EMU = 4 * EMU_POR_PX
@@ -181,12 +201,27 @@ class PlanillaXlsx(
         private const val PRIMERA_FILA_FIJA =
             "<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>"
 
-        private const val LIBRO = XML + "<workbook xmlns=\"$NS\" xmlns:r=\"$NS_R\"><sheets>" +
-            "<sheet name=\"Gastos\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Resumen\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>"
+        private fun libro(pestanas: List<String>) = buildString {
+            append(XML).append("<workbook xmlns=\"$NS\" xmlns:r=\"$NS_R\"><sheets>")
+            pestanas.forEachIndexed { i, nombre ->
+                append("<sheet name=\"${escapar(nombre).replace("\"", "&quot;")}\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>")
+            }
+            append("</sheets></workbook>")
+        }
+
+        /** Excel exige nombres únicos, de hasta 31 caracteres y sin ciertos símbolos. */
+        internal fun nombresDePestana(nombres: List<String>): List<String> {
+            val usados = HashSet<String>()
+            return nombres.map { original ->
+                val limpio = original.map { if (it in "[]:*?/\\" || it < ' ') ' ' else it }.joinToString("").trim(' ', '\'').ifEmpty { "-" }
+                generateSequence(1) { it + 1 }
+                    .map { n -> if (n == 1) limpio.take(31) else limpio.take(26).trimEnd() + " ($n)" }
+                    .first { usados.add(it.lowercase()) }
+            }
+        }
 
         private const val ALINEADO = "applyAlignment=\"1\"><alignment vertical=\"center\"/></xf>"
         private fun estilos(formatoMonto: Int) = XML + "<styleSheet xmlns=\"$NS\">" +
-            "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\"/></numFmts>" +
             "<fonts count=\"3\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>" +
             "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font>" +
             "<font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>" +
@@ -197,12 +232,11 @@ class PlanillaXlsx(
             "<cellXfs count=\"6\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>" +
             "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" $ALINEADO" +
             "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\"><alignment vertical=\"center\" wrapText=\"1\"/></xf>" +
-            "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" $ALINEADO" +
+            "<xf numFmtId=\"14\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" $ALINEADO" +
             "<xf numFmtId=\"$formatoMonto\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" $ALINEADO" +
             "<xf numFmtId=\"$formatoMonto\" fontId=\"2\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" $ALINEADO" +
             "</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
 
-        private val MES = DateTimeFormatter.ofPattern("MMM yyyy", Locale.forLanguageTag("es"))
         private val EPOCA_EXCEL = LocalDate.of(1899, 12, 30)
 
         private fun serieExcel(fecha: LocalDate) = ChronoUnit.DAYS.between(EPOCA_EXCEL, fecha)
@@ -252,15 +286,15 @@ class PlanillaXlsx(
             append("</Relationships>")
         }
 
-        private fun tiposDeContenido(conFotos: Boolean) = buildString {
+        private fun tiposDeContenido(pestanas: Int, conDibujo: List<Int>) = buildString {
             val base = "application/vnd.openxmlformats-officedocument"
             append(XML).append("<Types xmlns=\"$NS_PKG/content-types\">")
             append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
             append("<Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>")
             append("<Override PartName=\"/xl/workbook.xml\" ContentType=\"$base.spreadsheetml.sheet.main+xml\"/>")
             append("<Override PartName=\"/xl/styles.xml\" ContentType=\"$base.spreadsheetml.styles+xml\"/>")
-            for (n in 1..2) append("<Override PartName=\"/xl/worksheets/sheet$n.xml\" ContentType=\"$base.spreadsheetml.worksheet+xml\"/>")
-            if (conFotos) append("<Override PartName=\"/xl/drawings/drawing1.xml\" ContentType=\"$base.drawing+xml\"/>")
+            for (n in 1..pestanas) append("<Override PartName=\"/xl/worksheets/sheet$n.xml\" ContentType=\"$base.spreadsheetml.worksheet+xml\"/>")
+            for (n in conDibujo) append("<Override PartName=\"/xl/drawings/drawing$n.xml\" ContentType=\"$base.drawing+xml\"/>")
             append("</Types>")
         }
 

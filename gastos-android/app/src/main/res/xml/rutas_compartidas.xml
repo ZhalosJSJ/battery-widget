@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Solo se puede compartir la planilla generada; las fotos y la base quedan fuera. -->
+<paths>
+    <cache-path name="planillas" path="planillas/" />
+</paths>
